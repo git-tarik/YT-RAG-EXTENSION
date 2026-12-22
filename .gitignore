@@ -16,6 +16,8 @@ env/
 ENV/
 .venv
 
+myenv/
+
 # Environment variables and secrets
 .env
 .env.local
