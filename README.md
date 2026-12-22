@@ -55,7 +55,7 @@ The project consists of two main components:
 | 📚 | **RAG Pipeline** | Implements Retrieval-Augmented Generation using LangChain and FAISS vector search |
 | 🌍 | **Multi-language Support** | Supports 6 different languages for transcripts (EN, HI, ES, FR, DE, JA) |
 | 💾 | **In-memory Caching** | Efficiently caches embeddings and chains for improved performance |
-| 🔐 | **Secure API Keys** | Stores Google and OpenAI API keys locally in the extension storage |
+| 🔐 | **API key settings** | Saves the Google and OpenAI keys in Chrome extension sync storage |
 | 🎨 | **Clean UI** | Intuitive chat interface with language selector and message history |
 | ⚡ | **CORS Support** | Cross-origin requests enabled for seamless extension-backend communication |
 
@@ -123,7 +123,7 @@ Before you begin, ensure you have the following installed:
 | API | Purpose | Get Key |
 |-----|---------|---------|
 | 🔑 **Google API Key** | Google Generative AI (Gemini) | [Get Key](https://makersuite.google.com/app/apikey) |
-| 🔓 **OpenAI API Key** | Embeddings & LLM operations | [Get Key](https://platform.openai.com/api-keys) |
+| 🔓 **OpenAI API Key** | Transcript and question embeddings for retrieval | [Get Key](https://platform.openai.com/api-keys) |
 
 ---
 
@@ -209,17 +209,14 @@ You should see:
 2. Navigate to your project folder: `YT-RAG-EXTENSION/frontend/`
 3. Click **"Select Folder"**
 
-✅ **Extension is loaded!** You should see "YT-CHAT-AI" in your extensions.
+✅ **Extension is loaded!** You should see "YouTube RAG-Bot" in your extensions.
 
 #### 3.3 Configure API Keys in the Extension
 
-1. Click the **YT-CHAT-AI** extension icon in Chrome toolbar
-2. Click the **options** or **settings** button to open the options page
-3. Enter your API keys:
-   - **Google API Key** - Required for Google Generative AI (Gemini)
-   - **OpenAI API Key** - Required for embeddings
-4. Click **"Save Keys"**
-5. Keys are stored locally in the extension's storage
+1. Open `chrome://extensions/` and click **Details** for **YouTube RAG-Bot**.
+2. Open **Extension options**.
+3. Enter your Google and OpenAI API keys and click **Save Keys**.
+4. Open the extension popup again so it can read the saved keys and enable **Start Chat**.
 
 ✅ **You're ready to use the extension!**
 
@@ -227,18 +224,9 @@ You should see:
 
 ## ⚙️ Configuration
 
-### API Keys in Extension
+### Why the extension asks for both API keys
 
-The extension stores API keys in Chrome's local storage. Keys are saved in the options page and retrieved automatically when needed.
-
-### Backend Configuration
-
-The backend reads environment variables from a `.env` file. Create one in the `backend/` directory:
-
-```env
-GOOGLE_API_KEY=sk-xxxxxxxxxxxxxxx
-OPENAI_API_KEY=sk-xxxxxxxxxxxxxxx
-```
+The extension saves both keys in `chrome.storage.sync` and sends them to the local Flask backend in the `Authorization` header on every `/load_video` and `/chat` request. Both endpoints reject requests that omit either key. Flask takes the credentials from that header and makes the provider calls, using OpenAI for embeddings and Gemini for answers. Setting the keys in `backend/.env` alone leaves the popup's **Start Chat** button disabled.
 
 ### Supported Languages for Transcripts
 
