@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -18,28 +19,31 @@ class TestEmbeddings(Embeddings):
 class TranscriptChatTests(unittest.TestCase):
     transcript = "The meeting was held in Montreal."
     video_id = "abcdefghijk"
-    headers = {"Authorization": "Google test, OpenAI test"}
 
     def setUp(self):
         self.client = app.test_client()
         self.generate = Mock()
-        self.addCleanup(rag_chain_store.pop, self.video_id, None)
+        key_env = patch.dict(os.environ, GOOGLE_API_KEY="test")
+        key_env.start()
+        self.addCleanup(key_env.stop)
+        self.addCleanup(rag_chain_store.pop, (self.video_id, "test"), None)
         with patch("app.get_transcript", return_value=self.transcript), \
-             patch("app.OpenAIEmbeddings", return_value=TestEmbeddings()), \
+             patch("app.GoogleGenerativeAIEmbeddings", return_value=TestEmbeddings()) as embeddings, \
              patch("app.ChatGoogleGenerativeAI") as gemini:
             gemini.return_value.with_structured_output.return_value = RunnableLambda(
                 lambda prompt: self.generate(prompt)
             )
             response = self.client.post(
-                "/load_video", headers=self.headers,
+                "/load_video",
                 json={"url": f"https://youtu.be/{self.video_id}"},
             )
             self.assertEqual(response.status_code, 200, response.get_json())
+            embeddings.assert_called_once_with(model="models/gemini-embedding-001", google_api_key="test")
             gemini.assert_called_once()
 
     def ask(self, question):
         response = self.client.post(
-            "/chat", headers=self.headers,
+            "/chat",
             json={"question": question, "video_id": self.video_id},
         )
         self.assertEqual(response.status_code, 200, response.get_json())
@@ -70,9 +74,24 @@ class TranscriptChatTests(unittest.TestCase):
 
     def test_unloaded_video(self):
         response = self.client.post(
-            "/chat", headers=self.headers,
+            "/chat",
             json={"question": "Where was the meeting?", "video_id": "other-video"},
         )
         self.assertEqual(response.status_code, 404)
         self.assertIn("error", response.get_json())
         self.generate.assert_not_called()
+
+    def test_extension_key_overrides_environment(self):
+        payload = {"question": "Where was the meeting?", "video_id": self.video_id}
+        for header, expected in [("Google test", 200), ("Google test, OpenAI unused", 200),
+                                 ("Google different-key", 404)]:
+            with self.subTest(expected=expected):
+                self.generate.return_value = TranscriptAnswer(answer="", supporting_quotes=[])
+                response = self.client.post("/chat", headers={"Authorization": header}, json=payload)
+                self.assertEqual(response.status_code, expected)
+
+    def test_missing_key_reports_configuration_error(self):
+        with patch.dict(os.environ, GOOGLE_API_KEY="", GEMINI_API_KEY=""):
+            response = self.client.post("/load_video", json={"url": f"https://youtu.be/{self.video_id}"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("GOOGLE_API_KEY", response.get_json()["error"])

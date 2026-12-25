@@ -8,7 +8,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const langSelectorContainer = document.getElementById('lang-selector-container');
 
     let googleApiKey = '';
-    let openaiApiKey = '';
     let currentVideoId = '';
     const BACKEND_URL = 'http://127.0.0.1:5000';
 
@@ -60,15 +59,17 @@ document.addEventListener('DOMContentLoaded', () => {
         disableInput(true);
         addMessage('Select the transcript language and click "Start Chat".', 'bot', 'status');
 
-        chrome.storage.sync.get(['googleApiKey', 'openaiApiKey'], (result) => {
-            if (result.googleApiKey && result.openaiApiKey) {
-                googleApiKey = result.googleApiKey;
-                openaiApiKey = result.openaiApiKey;
-            } else {
-                addMessage('API keys not set. Please go to the options page.', 'bot', 'status');
-                startChatBtn.disabled = true;
-            }
+        startChatBtn.disabled = true;
+        chrome.storage.sync.get('googleApiKey', (result) => {
+            googleApiKey = result.googleApiKey || '';
+            startChatBtn.disabled = false;
         });
+    }
+
+    function requestHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        if (googleApiKey) headers.Authorization = `Google ${googleApiKey}`;
+        return headers;
     }
 
     function handleStartChat() {
@@ -92,10 +93,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 fetch(`${BACKEND_URL}/load_video`, {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Google ${googleApiKey}, OpenAI ${openaiApiKey}`
-                    },
+                    headers: requestHeaders(),
                     body: JSON.stringify({ url: tab.url, lang: language })
                 })
                 .then(response => response.json())
@@ -137,10 +135,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         fetch(`${BACKEND_URL}/chat`, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Google ${googleApiKey}, OpenAI ${openaiApiKey}`
-            },
+            headers: requestHeaders(),
             body: JSON.stringify({ question, video_id: currentVideoId })
         })
         .then(response => response.json())

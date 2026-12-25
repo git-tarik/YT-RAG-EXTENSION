@@ -1,6 +1,6 @@
 import os
 import re
-from urllib.parse import urlparse, parse_qs
+from pathlib import Path
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify
 from flask_cors import CORS
@@ -9,20 +9,20 @@ from langchain_community.vectorstores.utils import DistanceStrategy
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel
-from langchain_openai import OpenAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from youtube_transcript_api import YouTubeTranscriptApi, TranscriptsDisabled
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 
 # --- Flask App Setup ---
+load_dotenv(Path(__file__).with_name(".env"))
 app = Flask(__name__)
-CORS(app)  # Allow cross-origin requests from the extension
+CORS(app, origins=r"^chrome-extension://[a-p]{32}$")
 
 # --- In-memory Storage ---
 rag_chain_store = {}
 
 INSUFFICIENT_TRANSCRIPT = "The provided transcript does not contain enough information to answer this question."
-# Inner product is cosine similarity for the unit-length OpenAI embeddings.
+# Gemini Embedding 001 returns unit vectors at its default 3072 dimensions.
 MIN_TRANSCRIPT_SIMILARITY = 0.30
 
 
@@ -78,30 +78,23 @@ def get_transcript(video_id: str, language: str = 'en') -> str | None:
 #  END OF UPDATED FUNCTION
 # ===================================================================
 
-def parse_auth_header(header: str):
-    """Parses the custom 'Authorization' header."""
-    if not header:
-        return None, None
-    
-    try:
-        # Expecting format: "Google <google_key>, OpenAI <openai_key>"
-        google_part, openai_part = header.split(',')
-        google_key = google_part.strip().split(' ')[1]
-        openai_key = openai_part.strip().split(' ')[1]
-        return google_key, openai_key
-    except Exception as e:
-        print(f"Error parsing auth header: {e}")
-        return None, None
+def get_google_api_key():
+    header = request.headers.get("Authorization")
+    if header is None:
+        return os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+    # Older extension versions appended a second provider credential after a comma.
+    scheme, _, key = header.partition(",")[0].strip().partition(" ")
+    return key.strip() if scheme.lower() == "google" else None
 
 # --- RAG & Chat Chain Creation ---
-def create_rag_chain(transcript: str, google_api_key: str, openai_api_key: str):
-    """Creates a RAG chain with OpenAI embeddings + Google Gemini LLM."""
+def create_rag_chain(transcript: str, google_api_key: str):
+    """Build the transcript index and answer chain with the same Gemini key."""
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
     docs = text_splitter.create_documents([transcript])
     
-    embeddings = OpenAIEmbeddings(
-        model="text-embedding-3-small", 
-        openai_api_key=openai_api_key
+    embeddings = GoogleGenerativeAIEmbeddings(
+        model="models/gemini-embedding-001",
+        google_api_key=google_api_key,
     )
     
     vector_store = FAISS.from_documents(
@@ -116,7 +109,7 @@ def create_rag_chain(transcript: str, google_api_key: str, openai_api_key: str):
         ("human", "Transcript passages:\n{context}\n\nQuestion:\n{question}"),
     ])
     llm = ChatGoogleGenerativeAI(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         temperature=0,
         google_api_key=google_api_key
     )
@@ -148,11 +141,11 @@ def load_video():
     url = data.get('url')
     lang = data.get('lang', 'en')
 
-    auth_header = request.headers.get('Authorization')
-    google_key, openai_key = parse_auth_header(auth_header)
-
-    if not all([url, google_key, openai_key]):
-        return jsonify({"error": "Missing URL or API keys"}), 400
+    if not url:
+        return jsonify({"error": "Missing URL"}), 400
+    google_key = get_google_api_key()
+    if not google_key:
+        return jsonify({"error": "Set GOOGLE_API_KEY in backend/.env or enter a Gemini key in extension options."}), 400
 
     video_id = get_video_id(url)
     if not video_id:
@@ -163,8 +156,8 @@ def load_video():
         return jsonify({"error": "Could not retrieve transcript"}), 400
 
     try:
-        rag_chain = create_rag_chain(transcript, google_key, openai_key)
-        rag_chain_store[video_id] = rag_chain
+        rag_chain = create_rag_chain(transcript, google_key)
+        rag_chain_store[video_id, google_key] = rag_chain
 
         return jsonify({"status": "loaded", "video_id": video_id}), 200
     except Exception as e:
@@ -176,13 +169,13 @@ def chat():
     question = data.get('question')
     video_id = data.get('video_id')
 
-    auth_header = request.headers.get('Authorization')
-    google_key, openai_key = parse_auth_header(auth_header)
+    if not question or not video_id:
+        return jsonify({"error": "Missing question or video_id"}), 400
+    google_key = get_google_api_key()
+    if not google_key:
+        return jsonify({"error": "Set GOOGLE_API_KEY in backend/.env or enter a Gemini key in extension options."}), 400
 
-    if not all([question, video_id, google_key, openai_key]):
-        return jsonify({"error": "Missing question, video_id, or API keys"}), 400
-
-    rag_chain = rag_chain_store.get(video_id)
+    rag_chain = rag_chain_store.get((video_id, google_key))
     if not rag_chain:
         return jsonify({"error": "Video not loaded. Please load the video first."}), 404
 
