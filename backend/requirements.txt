@@ -4,7 +4,8 @@ python-dotenv
 langchain
 langchain-community
 langchain-core
-langchain-openai
+langchain-text-splitters
 langchain-google-genai
+pydantic
 faiss-cpu
 youtube-transcript-api

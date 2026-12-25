@@ -2,7 +2,7 @@
 
 <div align="center">
 
-A powerful Chrome extension that lets you chat with YouTube videos using AI-powered Retrieval-Augmented Generation (RAG). Extract transcripts from YouTube videos and ask intelligent questions about their content using Google Generative AI and LangChain.
+Ask questions about a YouTube video using its transcript as the only source. If the retrieved passages don’t support an answer, the extension tells you the transcript is insufficient.
 
 ### 🛠️ Tech Stack
 
@@ -33,12 +33,7 @@ A powerful Chrome extension that lets you chat with YouTube videos using AI-powe
 
 ## 🎯 Project Overview
 
-**YouTube RAG-Bot** is a browser extension that bridges the gap between YouTube content consumption and AI-powered interaction. Instead of watching long videos, you can now:
-
-- Extract transcripts from any YouTube video
-- Ask questions about the video content
-- Get intelligent answers based on the actual video transcript
-- Interact in multiple languages (English, Hindi, Spanish, French, German, Japanese)
+**YouTube RAG-Bot** loads captions for the selected video and searches them for each question. The general-knowledge fallback has been removed. Questions about details shown on screen also need support in the transcript.
 
 The project consists of two main components:
 - **Backend**: A Flask REST API that handles transcript extraction, embedding, and RAG chain processing
@@ -51,11 +46,11 @@ The project consists of two main components:
 | Icon | Feature | Description |
 |------|---------|-------------|
 | 🎬 | **YouTube Transcript Extraction** | Automatically fetches transcripts from YouTube videos using youtube-transcript-api |
-| 🤖 | **AI-Powered Q&A** | Uses Google Generative AI (Gemini) for intelligent responses |
+| 🤖 | **Transcript-only Q&A** | Gemini supplies supporting quotes for each answer. The backend checks that those quotes occur in the retrieved passages. |
 | 📚 | **RAG Pipeline** | Implements Retrieval-Augmented Generation using LangChain and FAISS vector search |
 | 🌍 | **Multi-language Support** | Supports 6 different languages for transcripts (EN, HI, ES, FR, DE, JA) |
 | 💾 | **In-memory Caching** | Efficiently caches embeddings and chains for improved performance |
-| 🔐 | **Secure API Keys** | Stores Google and OpenAI API keys locally in the extension storage |
+| 🔐 | **API key settings** | One Gemini key covers transcript indexing, question embeddings, and answer generation |
 | 🎨 | **Clean UI** | Intuitive chat interface with language selector and message history |
 | ⚡ | **CORS Support** | Cross-origin requests enabled for seamless extension-backend communication |
 
@@ -92,7 +87,19 @@ YT-RAG-EXTENSION/
 
 **🔌 Key Endpoints:**
 - `POST /load_video`: Accepts YouTube URL, extracts transcript, creates embeddings
-- `POST /chat`: Processes user questions against the video transcript using RAG
+- `POST /chat` takes a `question` and a loaded `video_id` and returns an `answer` string.
+
+The popup adds `"stream": true` to the same request. Flask then sends newline-delimited JSON (`application/x-ndjson`). A `start` event opens the stream. Once the backend verifies Gemini’s supporting quotes, each `delta` carries new answer text in its `text` field. The popup buffers incoming text and reveals one character every 32 milliseconds. A `done` event marks the end of the stream, and the input becomes available when the last character appears. If the stream fails or disconnects early, the popup discards the partial reply and shows an error.
+
+#### How transcript-only answers work
+
+For each question, the backend searches the loaded video's transcript for up to four passages with a cosine similarity of at least 0.30. If none qualify, it returns the message below immediately. When passages qualify, Gemini receives them with the question and must supply supporting quotes for its answer. The backend returns the same message if Gemini reports insufficient evidence or its quotes are missing or cannot be found in the retrieved passages.
+
+```json
+{"answer": "The provided transcript does not contain enough information to answer this question."}
+```
+
+The popup displays this message as a normal chat reply (HTTP 200). If the video has not been loaded, `/chat` returns HTTP 404.
 
 ### 🎨 Frontend (`frontend/`)
 
@@ -118,12 +125,9 @@ Before you begin, ensure you have the following installed:
 | 🌐 **Google Chrome** | Latest | [Download](https://www.google.com/chrome/) |
 | 🔧 **Git** | Latest | [Download](https://git-scm.com/) (Optional) |
 
-### Required API Keys
+### Gemini API key
 
-| API | Purpose | Get Key |
-|-----|---------|---------|
-| 🔑 **Google API Key** | Google Generative AI (Gemini) | [Get Key](https://makersuite.google.com/app/apikey) |
-| 🔓 **OpenAI API Key** | Embeddings & LLM operations | [Get Key](https://platform.openai.com/api-keys) |
+Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/apikey). The backend uses `gemini-embedding-001` for both transcript passages and questions. Google offers standard embedding requests on its free tier, subject to your project’s quota. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-embedding)
 
 ---
 
@@ -179,12 +183,17 @@ pip install -r requirements.txt
 | **python-dotenv** | Environment variable management | ![Env](https://img.shields.io/badge/.env-Config-blue?style=flat-square) |
 | **langchain** | LLM orchestration framework | ![LangChain](https://img.shields.io/badge/LangChain-AI%20Framework-orange?style=flat-square) |
 | **langchain-community** | Community integrations for LangChain | ![Community](https://img.shields.io/badge/Community-Integrations-orange?style=flat-square) |
-| **langchain-openai** | OpenAI integration | ![OpenAI](https://img.shields.io/badge/OpenAI-LLM-red?style=flat-square) |
 | **langchain-google-genai** | Google Generative AI integration | ![Google](https://img.shields.io/badge/Google%20Gemini-AI-blue?style=flat-square&logo=google) |
 | **faiss-cpu** | Vector similarity search | ![FAISS](https://img.shields.io/badge/FAISS-Vector%20DB-red?style=flat-square) |
 | **youtube-transcript-api** | YouTube transcript extraction | ![YouTube](https://img.shields.io/badge/YouTube-Transcripts-red?style=flat-square&logo=youtube) |
 
-#### 2.4 Run the Flask server
+#### 2.4 Configure the key and run the Flask server
+
+Set the key in `backend/.env`, then start Flask from the backend directory.
+
+```dotenv
+GOOGLE_API_KEY=your_gemini_api_key
+```
 
 ```bash
 python app.py
@@ -197,7 +206,7 @@ You should see:
 
 ✅ **Backend is ready!** Keep this terminal open.
 
-### Step 3: Load the Extension in Chrome and Configure API Keys
+### Step 3: Load the Extension in Chrome
 
 #### 3.1 Open Chrome Extensions Page
 1. Open Google Chrome
@@ -209,36 +218,19 @@ You should see:
 2. Navigate to your project folder: `YT-RAG-EXTENSION/frontend/`
 3. Click **"Select Folder"**
 
-✅ **Extension is loaded!** You should see "YT-CHAT-AI" in your extensions.
+✅ **Extension is loaded!** You should see "YouTube RAG-Bot" in your extensions.
 
-#### 3.3 Configure API Keys in the Extension
-
-1. Click the **YT-CHAT-AI** extension icon in Chrome toolbar
-2. Click the **options** or **settings** button to open the options page
-3. Enter your API keys:
-   - **Google API Key** - Required for Google Generative AI (Gemini)
-   - **OpenAI API Key** - Required for embeddings
-4. Click **"Save Keys"**
-5. Keys are stored locally in the extension's storage
-
-✅ **You're ready to use the extension!**
+Open a captioned video, open the popup, and select **Start Chat**. After upgrading an existing installation, reload the unpacked extension and select **Start Chat** again to index the video with Gemini.
 
 ---
 
 ## ⚙️ Configuration
 
-### API Keys in Extension
+### Choosing which Gemini key to use
 
-The extension stores API keys in Chrome's local storage. Keys are saved in the options page and retrieved automatically when needed.
+By default the popup sends only the video or question data. Flask reads `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) from its environment or `backend/.env`. Restart Flask after editing the file.
 
-### Backend Configuration
-
-The backend reads environment variables from a `.env` file. Create one in the `backend/` directory:
-
-```env
-GOOGLE_API_KEY=sk-xxxxxxxxxxxxxxx
-OPENAI_API_KEY=sk-xxxxxxxxxxxxxxx
-```
+An existing Google key saved in **Extension options** takes precedence. To use the backend key, clear the field, click **Save**, and reopen the popup. API clients can also override the backend key by sending `Authorization: Google <key>` on both requests.
 
 ### Supported Languages for Transcripts
 
@@ -310,9 +302,8 @@ Then modify your startup script to load this automatically.
 ### Issue: API Key Not Working
 
 **Solution:**
-- Verify your API keys are valid
-- Check API key quotas in Google Cloud Console and OpenAI Dashboard
-- Ensure the API keys are properly saved in extension options
+- Check which Gemini key is active in **Extension options** or `backend/.env`.
+- For a quota error (HTTP 429 from Google), check the project's [Gemini API rate limits](https://ai.google.dev/gemini-api/docs/rate-limits).
 
 ### Issue: Transcript Not Found
 
@@ -331,15 +322,16 @@ Then modify your startup script to load this automatically.
 2. **Click the YT-CHAT-AI extension icon**
 3. **Select desired language** for transcript extraction
 4. **Click "Start Chat"**
-5. **Ask questions** about the video content
-6. **Get AI-powered answers** based on the transcript
+5. **Ask a question** about what the speakers said.
 
-### Example Questions
+### Example replies
 
-- "What is the main topic of this video?"
-- "Summarize the key points"
-- "What techniques were discussed?"
-- "Who are the speakers mentioned?"
+Suppose the transcript says “The meeting was held in Montreal” and gives no date.
+
+| Question | Example reply |
+|----------|---------------|
+| Where was the meeting held? | Montreal. |
+| When was the meeting held? | The provided transcript does not contain enough information to answer this question. |
 
 ---
 

@@ -1,3 +1,57 @@
+async function readChatStream(response, appendText) {
+    if (!response.ok || !response.headers.get('Content-Type')?.includes('application/x-ndjson')) {
+        const data = await response.json();
+        if (!response.ok || !data.answer) throw new Error(data.error || 'Could not get an answer.');
+        appendText(data.answer);
+        return;
+    }
+
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = '';
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) throw new Error('The answer was interrupted. Please try again.');
+            const lines = (pending + value).split('\n');
+            pending = lines.pop();
+            for (const line of lines) {
+                const event = JSON.parse(line);
+                if (event.type === 'delta') appendText(event.text);
+                if (event.type === 'error') throw new Error(event.message);
+                if (event.type === 'done') return;
+            }
+        }
+    } finally {
+        await reader.cancel();
+        reader.releaseLock();
+    }
+}
+
+const REVEAL_INTERVAL_MS = 32;
+
+async function revealChatStream(response, appendText) {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const characters = [];
+    let displayed = 0;
+    let streamComplete = false;
+    let timer;
+    const finished = new Promise((resolve) => {
+        timer = setInterval(() => {
+            if (displayed < characters.length) appendText(characters[displayed++]);
+            if (streamComplete && displayed === characters.length) resolve();
+        }, REVEAL_INTERVAL_MS);
+    });
+    try {
+        await readChatStream(response, (text) => {
+            for (const { segment } of segmenter.segment(text)) characters.push(segment);
+        });
+        streamComplete = true;
+        await finished;
+    } finally {
+        clearInterval(timer);
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     const chatHistory = document.getElementById('chat-history');
     const chatInput = document.getElementById('chat-input');
@@ -8,7 +62,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const langSelectorContainer = document.getElementById('lang-selector-container');
 
     let googleApiKey = '';
-    let openaiApiKey = '';
     let currentVideoId = '';
     const BACKEND_URL = 'http://127.0.0.1:5000';
 
@@ -60,15 +113,17 @@ document.addEventListener('DOMContentLoaded', () => {
         disableInput(true);
         addMessage('Select the transcript language and click "Start Chat".', 'bot', 'status');
 
-        chrome.storage.sync.get(['googleApiKey', 'openaiApiKey'], (result) => {
-            if (result.googleApiKey && result.openaiApiKey) {
-                googleApiKey = result.googleApiKey;
-                openaiApiKey = result.openaiApiKey;
-            } else {
-                addMessage('API keys not set. Please go to the options page.', 'bot', 'status');
-                startChatBtn.disabled = true;
-            }
+        startChatBtn.disabled = true;
+        chrome.storage.sync.get('googleApiKey', (result) => {
+            googleApiKey = result.googleApiKey || '';
+            startChatBtn.disabled = false;
         });
+    }
+
+    function requestHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        if (googleApiKey) headers.Authorization = `Google ${googleApiKey}`;
+        return headers;
     }
 
     function handleStartChat() {
@@ -92,10 +147,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 fetch(`${BACKEND_URL}/load_video`, {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Google ${googleApiKey}, OpenAI ${openaiApiKey}`
-                    },
+                    headers: requestHeaders(),
                     body: JSON.stringify({ url: tab.url, lang: language })
                 })
                 .then(response => response.json())
@@ -126,40 +178,38 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    function handleSend() {
+    async function handleSend() {
         const question = chatInput.value.trim();
-        if (!question || !currentVideoId) return;
+        if (chatInput.disabled || !question || !currentVideoId) return;
 
         addMessage(question, 'user');
         chatInput.value = '';
         disableInput(true);
-        const thinkingMessage = addMessage('', 'bot', 'thinking');
-
-        fetch(`${BACKEND_URL}/chat`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Google ${googleApiKey}, OpenAI ${openaiApiKey}`
-            },
-            body: JSON.stringify({ question, video_id: currentVideoId })
-        })
-        .then(response => response.json())
-        .then(data => {
-            thinkingMessage.remove();
-            if (data.answer) {
-                addMessage(data.answer, 'bot');
-            } else {
-                throw new Error(data.error || 'Did not receive an answer.');
-            }
-        })
-        .catch(error => {
-            thinkingMessage.remove();
+        const reply = addMessage('', 'bot', 'thinking');
+        const bubble = reply.querySelector('.message');
+        const answerText = document.createTextNode('');
+        try {
+            const response = await fetch(`${BACKEND_URL}/chat`, {
+                method: 'POST',
+                headers: requestHeaders(),
+                body: JSON.stringify({ question, video_id: currentVideoId, stream: true })
+            });
+            await revealChatStream(response, (text) => {
+                const atBottom = chatHistory.scrollHeight - chatHistory.clientHeight - chatHistory.scrollTop < 8;
+                if (!answerText.parentNode) {
+                    bubble.classList.remove('thinking-indicator');
+                    bubble.replaceChildren(answerText);
+                }
+                answerText.appendData(text);
+                if (atBottom) chatHistory.scrollTop = chatHistory.scrollHeight;
+            });
+        } catch (error) {
+            reply.remove();
             addMessage(`Error: ${error.message}`, 'bot', 'status');
-        })
-        .finally(() => {
+        } finally {
             disableInput(false);
             chatInput.focus();
-        });
+        }
     }
 
     // --- Event Listeners ---
