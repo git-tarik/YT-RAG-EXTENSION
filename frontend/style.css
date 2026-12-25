@@ -173,6 +173,7 @@ h1 {
 }
 
 .message.bot {
+    white-space: pre-wrap;
     background-color: var(--secondary-bg);
     color: var(--text-primary);
     border-bottom-left-radius: 6px;
