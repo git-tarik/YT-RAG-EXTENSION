@@ -92,7 +92,17 @@ YT-RAG-EXTENSION/
 
 **🔌 Key Endpoints:**
 - `POST /load_video`: Accepts YouTube URL, extracts transcript, creates embeddings
-- `POST /chat`: Processes user questions against the video transcript using RAG
+- `POST /chat` takes a `question` and a loaded `video_id` and returns an `answer` string.
+
+#### How transcript-only answers work
+
+For each question, the backend searches the loaded video's transcript for up to four passages with a cosine similarity of at least 0.30. If none qualify, it returns the message below immediately. When passages qualify, Gemini receives them with the question and must supply supporting quotes for its answer. The backend returns the same message if Gemini reports insufficient evidence or its quotes are missing or cannot be found in the retrieved passages.
+
+```json
+{"answer": "The provided transcript does not contain enough information to answer this question."}
+```
+
+This is a successful chat response (HTTP 200). For example, if a speaker mentions an event but never gives its date, asking when it happened should produce this message. A request for a video that has not been loaded returns HTTP 404.
 
 ### 🎨 Frontend (`frontend/`)
 
